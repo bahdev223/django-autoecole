@@ -1,10 +1,10 @@
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from django_filters import rest_framework as filters
+from rest_framework.exceptions import PermissionDenied
 from django_autoecole.models import (
     CategoriePermis, Moniteur, Vehicule, DossierAutoEcole,
-    LeconConduite, EvaluationLecon, ExamenAutoEcole,
+    LeconConduite, ExamenAutoEcole,
     IndisponibiliteMoniteur, IndisponibiliteVehicule, HistoriqueStatutDossier,
 )
 from ..serializers import (
@@ -19,16 +19,67 @@ from ..serializers import (
     CreerVehiculeSerializer, PlanifierExamenSerializer, TerminerLeconSerializer,
     AnnulerLeconSerializer, ReporterLeconSerializer, EnregistrerResultatExamenSerializer,
 )
-from ..services import dossiers, lecons, examens, vehicules, moniteurs
-from ..exceptions import AutoEcoleDomainError
-from ..constants import RoleAutoEcole
-from .filters import (
+from ...services import dossiers, lecons, examens, vehicules, moniteurs
+from ...exceptions import AutoEcoleDomainError
+from ..permissions import IsAuthenticatedFormationMember
+from ..pagination import AutoEcolePagination
+from ..filters import (
     CategoriePermisFilter, MoniteurFilter, VehiculeFilter,
     DossierAutoEcoleFilter, LeconConduiteFilter, ExamenAutoEcoleFilter,
 )
 
 
-class CategoriePermisViewSet(viewsets.ModelViewSet):
+class TenantScopedViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticatedFormationMember]
+    pagination_class = AutoEcolePagination
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        memberships = self.request.user.adhesions_formation.filter(actif=True)
+        establishment_ids = memberships.values_list("etablissement_id", flat=True)
+        model = queryset.model
+        if any(field.name == "etablissement" for field in model._meta.fields):
+            return queryset.filter(etablissement_id__in=establishment_ids)
+        if any(field.name == "moniteur" for field in model._meta.fields):
+            return queryset.filter(moniteur__etablissement_id__in=establishment_ids)
+        if any(field.name == "vehicule" for field in model._meta.fields):
+            return queryset.filter(vehicule__etablissement_id__in=establishment_ids)
+        return queryset.none()
+
+    def create(self, request, *args, **kwargs):
+        establishment_id = request.data.get("etablissement") or request.data.get("etablissement_id")
+        if not establishment_id and request.data.get("dossier_id"):
+            establishment_id = DossierAutoEcole.objects.filter(
+                pk=request.data["dossier_id"]
+            ).values_list("etablissement_id", flat=True).first()
+        if not establishment_id and request.data.get("inscription_id"):
+            from django_formation.models import Inscription
+            establishment_id = Inscription.objects.filter(
+                pk=request.data["inscription_id"]
+            ).values_list("etablissement_id", flat=True).first()
+        if establishment_id and not request.user.adhesions_formation.filter(
+            actif=True,
+            etablissement_id=establishment_id,
+        ).exists():
+            raise PermissionDenied("Établissement inaccessible")
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save()
+        response_serializers = {
+            CategoriePermis: CategoriePermisSerializer,
+            Moniteur: MoniteurDetailSerializer,
+            Vehicule: VehiculeDetailSerializer,
+            DossierAutoEcole: DossierAutoEcoleDetailSerializer,
+            LeconConduite: LeconConduiteDetailSerializer,
+            ExamenAutoEcole: ExamenAutoEcoleDetailSerializer,
+            IndisponibiliteMoniteur: IndisponibiliteMoniteurSerializer,
+            IndisponibiliteVehicule: IndisponibiliteVehiculeSerializer,
+        }
+        response_serializer = response_serializers[type(instance)]
+        return Response(response_serializer(instance).data, status=status.HTTP_201_CREATED)
+
+
+class CategoriePermisViewSet(TenantScopedViewSet):
     queryset = CategoriePermis.objects.select_related("etablissement").all()
     serializer_class = CategoriePermisSerializer
     filterset_class = CategoriePermisFilter
@@ -50,13 +101,15 @@ class CategoriePermisViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(obj).data)
 
 
-class MoniteurViewSet(viewsets.ModelViewSet):
+class MoniteurViewSet(TenantScopedViewSet):
     queryset = Moniteur.objects.select_related("etablissement", "utilisateur").prefetch_related("categories_permis").all()
     filterset_class = MoniteurFilter
     search_fields = ["nom", "prenom", "matricule", "numero_agrement"]
     ordering_fields = ["nom", "matricule", "date_embauche"]
 
     def get_serializer_class(self):
+        if self.action == "create":
+            return CreerMoniteurSerializer
         if self.action == "list":
             return MoniteurListSerializer
         return MoniteurDetailSerializer
@@ -93,7 +146,7 @@ class MoniteurViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"])
     def planning(self, request, pk=None):
-        from ..selectors import lister_lecons_moniteur
+        from ...selectors import lister_lecons_moniteur
         lecons = lister_lecons_moniteur(
             moniteur_id=pk,
             date_from=request.query_params.get("date_from"),
@@ -102,13 +155,15 @@ class MoniteurViewSet(viewsets.ModelViewSet):
         return Response(LeconConduiteListSerializer(lecons, many=True).data)
 
 
-class VehiculeViewSet(viewsets.ModelViewSet):
+class VehiculeViewSet(TenantScopedViewSet):
     queryset = Vehicule.objects.select_related("etablissement", "categorie_permis").all()
     filterset_class = VehiculeFilter
     search_fields = ["immatriculation", "marque", "modele"]
     ordering_fields = ["immatriculation", "marque", "kilometrage_actuel"]
 
     def get_serializer_class(self):
+        if self.action == "create":
+            return CreerVehiculeSerializer
         if self.action == "list":
             return VehiculeListSerializer
         return VehiculeDetailSerializer
@@ -154,7 +209,7 @@ class VehiculeViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"])
     def planning(self, request, pk=None):
-        from ..selectors import lister_lecons_vehicule
+        from ...selectors import lister_lecons_vehicule
         lecons = lister_lecons_vehicule(
             vehicule_id=pk,
             date_from=request.query_params.get("date_from"),
@@ -168,7 +223,7 @@ class VehiculeViewSet(viewsets.ModelViewSet):
         return Response(IndisponibiliteVehiculeSerializer(indispos, many=True).data)
 
 
-class DossierAutoEcoleViewSet(viewsets.ModelViewSet):
+class DossierAutoEcoleViewSet(TenantScopedViewSet):
     queryset = DossierAutoEcole.objects.select_related(
         "etablissement", "inscription", "categorie_permis", "moniteur_referent"
     ).all()
@@ -177,12 +232,11 @@ class DossierAutoEcoleViewSet(viewsets.ModelViewSet):
     ordering_fields = ["date_ouverture", "statut"]
 
     def get_serializer_class(self):
+        if self.action == "create":
+            return CreerDossierSerializer
         if self.action == "list":
             return DossierAutoEcoleListSerializer
         return DossierAutoEcoleDetailSerializer
-
-    def perform_create(self, serializer):
-        return dossiers.creer_dossier_autoecole(**serializer.validated_data)
 
     @action(detail=True, methods=["post"])
     def ouvrir(self, request, pk=None):
@@ -256,7 +310,7 @@ class DossierAutoEcoleViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"])
     def lecons(self, request, pk=None):
-        from ..selectors import lister_lecons_dossier
+        from ...selectors import lister_lecons_dossier
         lecons = lister_lecons_dossier(dossier_id=pk)
         return Response(LeconConduiteListSerializer(lecons, many=True).data)
 
@@ -266,7 +320,7 @@ class DossierAutoEcoleViewSet(viewsets.ModelViewSet):
         return Response(ExamenAutoEcoleListSerializer(examens, many=True).data)
 
 
-class LeconConduiteViewSet(viewsets.ModelViewSet):
+class LeconConduiteViewSet(TenantScopedViewSet):
     queryset = LeconConduite.objects.select_related(
         "etablissement", "dossier", "moniteur", "vehicule"
     ).all()
@@ -274,76 +328,80 @@ class LeconConduiteViewSet(viewsets.ModelViewSet):
     ordering_fields = ["date_debut", "duree_minutes", "statut"]
 
     def get_serializer_class(self):
+        if self.action == "create":
+            return PlanifierLeconSerializer
         if self.action == "list":
             return LeconConduiteListSerializer
         return LeconConduiteDetailSerializer
 
     @action(detail=True, methods=["post"])
     def confirmer(self, request, pk=None):
-        l = self.get_object()
-        lecons.confirmer_lecon(l)
-        return Response(LeconConduiteDetailSerializer(l).data)
+        lecon = self.get_object()
+        lecons.confirmer_lecon(lecon)
+        return Response(LeconConduiteDetailSerializer(lecon).data)
 
     @action(detail=True, methods=["post"])
     def demarrer(self, request, pk=None):
-        l = self.get_object()
+        lecon = self.get_object()
         km = request.data.get("kilometrage_depart")
-        lecons.demarrer_lecon(l, kilometrage_depart=km)
-        return Response(LeconConduiteDetailSerializer(l).data)
+        lecons.demarrer_lecon(lecon, kilometrage_depart=km)
+        return Response(LeconConduiteDetailSerializer(lecon).data)
 
     @action(detail=True, methods=["post"])
     def terminer(self, request, pk=None):
-        l = self.get_object()
+        lecon = self.get_object()
         ser = TerminerLeconSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        lecons.terminer_lecon(l, **ser.validated_data)
-        return Response(LeconConduiteDetailSerializer(l).data)
+        lecons.terminer_lecon(lecon, **ser.validated_data)
+        return Response(LeconConduiteDetailSerializer(lecon).data)
 
     @action(detail=True, methods=["post"])
     def annuler(self, request, pk=None):
-        l = self.get_object()
+        lecon = self.get_object()
         ser = AnnulerLeconSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        lecons.annuler_lecon(l, **ser.validated_data)
-        return Response(LeconConduiteDetailSerializer(l).data)
+        lecons.annuler_lecon(lecon, **ser.validated_data)
+        return Response(LeconConduiteDetailSerializer(lecon).data)
 
     @action(detail=True, methods=["post"])
     def reporter(self, request, pk=None):
-        l = self.get_object()
+        lecon = self.get_object()
         ser = ReporterLeconSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        nouvelle = lecons.reporter_lecon(l, **ser.validated_data)
+        nouvelle = lecons.reporter_lecon(lecon, **ser.validated_data)
         return Response(LeconConduiteDetailSerializer(nouvelle).data)
 
     @action(detail=True, methods=["post"])
     def absence_candidat(self, request, pk=None):
-        l = self.get_object()
-        lecons.marquer_absence_candidat(l, observation=request.data.get("observation", ""))
-        return Response(LeconConduiteDetailSerializer(l).data)
+        lecon = self.get_object()
+        lecons.marquer_absence_candidat(lecon, observation=request.data.get("observation", ""))
+        return Response(LeconConduiteDetailSerializer(lecon).data)
 
     @action(detail=True, methods=["post"])
     def absence_moniteur(self, request, pk=None):
-        l = self.get_object()
-        lecons.marquer_absence_moniteur(l, observation=request.data.get("observation", ""))
-        return Response(LeconConduiteDetailSerializer(l).data)
+        lecon = self.get_object()
+        lecons.marquer_absence_moniteur(lecon, observation=request.data.get("observation", ""))
+        return Response(LeconConduiteDetailSerializer(lecon).data)
 
     @action(detail=True, methods=["post"])
     def evaluer(self, request, pk=None):
-        l = self.get_object()
-        if l.statut != "REALISEE":
+        lecon = self.get_object()
+        if lecon.statut != "REALISEE":
             return Response({"error": "La leçon doit être réalisée pour être évaluée"}, status=status.HTTP_400_BAD_REQUEST)
-        ser = EvaluationLeconSerializer(data={**request.data, "lecon": l.id, "moniteur": l.moniteur_id})
+        ser = EvaluationLeconSerializer(data={**request.data, "lecon": lecon.id, "moniteur": lecon.moniteur_id})
         ser.is_valid(raise_exception=True)
         ser.save()
         return Response(ser.data, status=status.HTTP_201_CREATED)
 
 
-class ExamenAutoEcoleViewSet(viewsets.ModelViewSet):
+class ExamenAutoEcoleViewSet(TenantScopedViewSet):
     queryset = ExamenAutoEcole.objects.select_related("etablissement", "dossier").all()
     filterset_class = ExamenAutoEcoleFilter
     ordering_fields = ["date_examen", "statut", "resultat"]
 
     def get_serializer_class(self):
+        if self.action == "create":
+            return PlanifierExamenSerializer
         if self.action == "list":
             return ExamenAutoEcoleListSerializer
         return ExamenAutoEcoleDetailSerializer
@@ -384,7 +442,7 @@ class ExamenAutoEcoleViewSet(viewsets.ModelViewSet):
             return Response({"code": type(err).__name__, "message": str(err)}, status=status.HTTP_400_BAD_REQUEST)
 
 
-class IndisponibiliteMoniteurViewSet(viewsets.ModelViewSet):
+class IndisponibiliteMoniteurViewSet(TenantScopedViewSet):
     queryset = IndisponibiliteMoniteur.objects.select_related("moniteur").all()
     serializer_class = IndisponibiliteMoniteurSerializer
     filterset_fields = ["moniteur", "statut"]
@@ -397,7 +455,7 @@ class IndisponibiliteMoniteurViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(obj).data)
 
 
-class IndisponibiliteVehiculeViewSet(viewsets.ModelViewSet):
+class IndisponibiliteVehiculeViewSet(TenantScopedViewSet):
     queryset = IndisponibiliteVehicule.objects.select_related("vehicule").all()
     serializer_class = IndisponibiliteVehiculeSerializer
     filterset_fields = ["vehicule", "statut"]

@@ -1,8 +1,44 @@
 from django.db.models.signals import post_migrate
-from django.dispatch import receiver
+from django.dispatch import Signal, receiver
+from django.db import transaction
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
-from django_autoecole.models import DossierAutoEcole
+
+
+categorie_permis_creee = Signal()
+moniteur_cree = Signal()
+moniteur_suspendu = Signal()
+moniteur_reactive = Signal()
+vehicule_cree = Signal()
+vehicule_reserve = Signal()
+vehicule_en_panne = Signal()
+vehicule_en_entretien = Signal()
+vehicule_disponible = Signal()
+dossier_autoecole_cree = Signal()
+dossier_ouvert = Signal()
+dossier_en_formation = Signal()
+dossier_pret_examen = Signal()
+dossier_suspendu = Signal()
+dossier_reussi = Signal()
+dossier_echoue = Signal()
+dossier_cloture = Signal()
+lecon_planifiee = Signal()
+lecon_confirmee = Signal()
+lecon_demarre = Signal()
+lecon_realisee = Signal()
+lecon_annulee = Signal()
+lecon_reportee = Signal()
+candidat_absent = Signal()
+moniteur_absent = Signal()
+evaluation_lecon_creee = Signal()
+examen_planifie = Signal()
+examen_confirme = Signal()
+examen_presente = Signal()
+resultat_examen_enregistre = Signal()
+
+
+def emit_on_commit(signal, sender, **kwargs):
+    transaction.on_commit(lambda: signal.send(sender=sender, **kwargs))
 
 
 PERMISSIONS = {
@@ -34,8 +70,11 @@ PERMISSIONS = {
 }
 
 
-@receiver(post_migrate, sender=DossierAutoEcole)
+@receiver(post_migrate)
 def creer_permissions_autoecole(sender, **kwargs):
+    app_config = kwargs.get("app_config")
+    if app_config and app_config.label != "django_autoecole":
+        return
     ct, _ = ContentType.objects.get_or_create(
         app_label="django_autoecole",
         model="dossierautoecole",

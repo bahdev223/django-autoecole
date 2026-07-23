@@ -6,8 +6,9 @@ from django_autoecole.exceptions import (
     CrossEstablishmentOperationError, DuplicateDrivingSchoolFileError,
     InsufficientTrainingHoursError,
 )
-from django_autoecole.models import DossierAutoEcole, CategoriePermis, Moniteur, HistoriqueStatutDossier
+from django_autoecole.models import DossierAutoEcole, CategoriePermis, HistoriqueStatutDossier
 from django_autoecole.constants import StatutDossier, get_config
+from django_autoecole import signals
 
 
 @transaction.atomic
@@ -53,6 +54,12 @@ def creer_dossier_autoecole(*, inscription, categorie_permis_id, numero_dossier=
         date_ouverture=date_ouverture or date.today(),
         statut=StatutDossier.BROUILLON,
     )
+    signals.emit_on_commit(
+        signals.dossier_autoecole_cree,
+        creer_dossier_autoecole,
+        dossier=dossier,
+        cree_par=cree_par,
+    )
     return dossier
 
 
@@ -72,8 +79,9 @@ def demarrer_formation_dossier(dossier, modifie_par=None):
 
 @transaction.atomic
 def suspendre_dossier(dossier, modifie_par=None, commentaire=""):
+    ancien = dossier.statut
     dossier.changer_statut(StatutDossier.SUSPENDU)
-    _historiser(dossier, dossier.statut, StatutDossier.SUSPENDU, modifie_par, commentaire)
+    _historiser(dossier, ancien, StatutDossier.SUSPENDU, modifie_par, commentaire)
     return dossier
 
 
@@ -111,18 +119,20 @@ def declarer_dossier_pret_examen(dossier, modifie_par=None):
 
 @transaction.atomic
 def annuler_dossier(dossier, modifie_par=None, commentaire=""):
+    ancien = dossier.statut
     dossier.changer_statut(StatutDossier.ANNULE)
-    _historiser(dossier, dossier.statut, StatutDossier.ANNULE, modifie_par, commentaire)
+    _historiser(dossier, ancien, StatutDossier.ANNULE, modifie_par, commentaire)
     return dossier
 
 
 @transaction.atomic
 def cloturer_dossier(dossier, modifie_par=None):
+    ancien = dossier.statut
     dossier.changer_statut(StatutDossier.CLOTURE)
     from django.utils import timezone as tz
     dossier.cloture_le = tz.now()
     dossier.save(update_fields=["statut", "cloture_le", "updated_at"])
-    _historiser(dossier, dossier.statut, StatutDossier.CLOTURE, modifie_par)
+    _historiser(dossier, ancien, StatutDossier.CLOTURE, modifie_par)
     return dossier
 
 
@@ -166,3 +176,15 @@ def _historiser(dossier, ancien, nouveau, user=None, commentaire=""):
         commentaire=commentaire,
         modifie_par=user,
     )
+    event_by_status = {
+        StatutDossier.OUVERT: signals.dossier_ouvert,
+        StatutDossier.EN_FORMATION: signals.dossier_en_formation,
+        StatutDossier.PRET_EXAMEN: signals.dossier_pret_examen,
+        StatutDossier.SUSPENDU: signals.dossier_suspendu,
+        StatutDossier.REUSSI: signals.dossier_reussi,
+        StatutDossier.ECHOUE: signals.dossier_echoue,
+        StatutDossier.CLOTURE: signals.dossier_cloture,
+    }
+    event = event_by_status.get(nouveau)
+    if event:
+        signals.emit_on_commit(event, _historiser, dossier=dossier, modifie_par=user)

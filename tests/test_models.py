@@ -1,7 +1,6 @@
 import pytest
 from datetime import date, timedelta
 from django.db import IntegrityError, transaction
-from django_autoecole.models import CategoriePermis
 from django_autoecole.exceptions import InvalidStatusTransitionError
 from factories import (
     CategoriePermisFactory,

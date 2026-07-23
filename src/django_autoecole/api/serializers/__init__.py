@@ -1,11 +1,10 @@
-from datetime import date
 from rest_framework import serializers
 from django_autoecole.models import (
     CategoriePermis, Moniteur, Vehicule, DossierAutoEcole,
     LeconConduite, EvaluationLecon, ExamenAutoEcole,
     IndisponibiliteMoniteur, IndisponibiliteVehicule, HistoriqueStatutDossier,
 )
-from django_autoecole.constants import DOSSIER_TRANSITIONS, LECON_TRANSITIONS, get_config
+from django_autoecole.constants import DOSSIER_TRANSITIONS, LECON_TRANSITIONS
 from django_autoecole.services.dossiers import creer_dossier_autoecole
 from django_autoecole.services.lecons import planifier_lecon
 from django_autoecole.services.moniteurs import creer_moniteur
@@ -35,7 +34,7 @@ class MoniteurDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = Moniteur
         fields = "__all__"
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "statut", "created_at", "updated_at"]
 
 
 class VehiculeListSerializer(serializers.ModelSerializer):
@@ -51,7 +50,7 @@ class VehiculeDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = Vehicule
         fields = "__all__"
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "statut", "kilometrage_actuel", "created_at", "updated_at"]
 
 
 class DossierAutoEcoleListSerializer(serializers.ModelSerializer):
@@ -76,7 +75,10 @@ class DossierAutoEcoleDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = DossierAutoEcole
         fields = "__all__"
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = [
+            "id", "statut", "heures_theorie_validees", "heures_conduite_validees",
+            "pret_examen_le", "cloture_le", "created_at", "updated_at",
+        ]
 
     def get_apprenant_nom(self, obj):
         return str(obj.inscription.apprenant)
@@ -105,7 +107,10 @@ class LeconConduiteDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = LeconConduite
         fields = "__all__"
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = [
+            "id", "statut", "duree_minutes", "kilometrage_fin", "realisee_le",
+            "created_at", "updated_at",
+        ]
 
     def get_transitions(self, obj):
         return LECON_TRANSITIONS.get(obj.statut, [])
@@ -115,7 +120,7 @@ class EvaluationLeconSerializer(serializers.ModelSerializer):
     class Meta:
         model = EvaluationLecon
         fields = "__all__"
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "statut", "resultat", "resultat_enregistre_le", "created_at", "updated_at"]
 
 
 class ExamenAutoEcoleListSerializer(serializers.ModelSerializer):
@@ -176,8 +181,11 @@ class CreerDossierSerializer(serializers.Serializer):
     observation = serializers.CharField(required=False, allow_blank=True)
 
     def save(self, **kwargs):
+        from django_formation.models import Inscription
         return creer_dossier_autoecole(
-            inscription_id=self.validated_data["inscription_id"],
+            inscription=Inscription.objects.select_related("session").get(
+                pk=self.validated_data["inscription_id"]
+            ),
             categorie_permis_id=self.validated_data["categorie_permis_id"],
             numero_dossier=self.validated_data.get("numero_dossier") or None,
             moniteur_referent_id=self.validated_data.get("moniteur_referent_id"),
@@ -210,7 +218,10 @@ class CreerMoniteurSerializer(serializers.Serializer):
     date_embauche = serializers.DateField(required=False, allow_null=True)
 
     def save(self, **kwargs):
-        return creer_moniteur(**self.validated_data)
+        from django_formation.models import Etablissement
+        data = self.validated_data.copy()
+        data["etablissement"] = Etablissement.objects.get(pk=data.pop("etablissement_id"))
+        return creer_moniteur(**data)
 
 
 class CreerVehiculeSerializer(serializers.Serializer):
@@ -226,7 +237,10 @@ class CreerVehiculeSerializer(serializers.Serializer):
     kilometrage = serializers.IntegerField(default=0)
 
     def save(self, **kwargs):
-        return creer_vehicule(**self.validated_data)
+        from django_formation.models import Etablissement
+        data = self.validated_data.copy()
+        data["etablissement"] = Etablissement.objects.get(pk=data.pop("etablissement_id"))
+        return creer_vehicule(**data)
 
 
 class PlanifierExamenSerializer(serializers.Serializer):

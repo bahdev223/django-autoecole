@@ -1,4 +1,3 @@
-from django.db.models import Q
 from django_autoecole.models import LeconConduite, IndisponibiliteMoniteur, IndisponibiliteVehicule
 
 

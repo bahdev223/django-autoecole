@@ -1,11 +1,11 @@
 from django.db import transaction
 from django.utils import timezone
-from django_autoecole.models import ExamenAutoEcole, DossierAutoEcole, HistoriqueStatutDossier
+from django_autoecole.models import ExamenAutoEcole, DossierAutoEcole
 from django_autoecole.constants import StatutExamen, ResultatExamen, StatutDossier
 from django_autoecole.exceptions import (
     DossierNotExamReadyError, DuplicateActiveExamError, AutoEcoleDomainError,
-    CrossEstablishmentOperationError,
 )
+from django_autoecole import signals
 
 
 @transaction.atomic
@@ -39,6 +39,7 @@ def planifier_examen(*, dossier_id, type_examen, date_examen, centre_examen="",
         statut=StatutExamen.PLANIFIE,
         observation=observation,
     )
+    signals.emit_on_commit(signals.examen_planifie, planifier_examen, examen=examen, cree_par=cree_par)
     return examen
 
 
@@ -48,6 +49,7 @@ def confirmer_examen(examen):
         raise AutoEcoleDomainError("Seul un examen planifié peut être confirmé")
     examen.statut = StatutExamen.CONFIRME
     examen.save(update_fields=["statut", "updated_at"])
+    signals.emit_on_commit(signals.examen_confirme, confirmer_examen, examen=examen)
     return examen
 
 
@@ -57,6 +59,10 @@ def marquer_candidat_presente(examen):
         raise AutoEcoleDomainError("L'examen doit être planifié ou confirmé")
     examen.statut = StatutExamen.PRESENTE
     examen.save(update_fields=["statut", "updated_at"])
+    ancien = examen.dossier.statut
+    if ancien == StatutDossier.PRET_EXAMEN:
+        examen.dossier.changer_statut(StatutDossier.PRESENTE_EXAMEN)
+    signals.emit_on_commit(signals.examen_presente, marquer_candidat_presente, examen=examen)
     return examen
 
 
@@ -100,4 +106,9 @@ def enregistrer_resultat_examen(examen, resultat, score=None, observation=""):
     elif resultat in (ResultatExamen.ECHOUE, ResultatExamen.AJOURNE):
         dossier.changer_statut(StatutDossier.ECHOUE)
 
+    signals.emit_on_commit(
+        signals.resultat_examen_enregistre,
+        enregistrer_resultat_examen,
+        examen=examen,
+    )
     return examen

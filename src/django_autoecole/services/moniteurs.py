@@ -4,6 +4,7 @@ from django_autoecole.constants import StatutMoniteur
 from django_autoecole.exceptions import (
     CrossEstablishmentOperationError, AutoEcoleDomainError,
 )
+from django_autoecole import signals
 
 
 @transaction.atomic
@@ -20,6 +21,7 @@ def creer_moniteur(*, etablissement, matricule, nom, prenom, telephone="",
         date_embauche=date_embauche,
         statut=StatutMoniteur.ACTIF,
     )
+    signals.emit_on_commit(signals.moniteur_cree, creer_moniteur, moniteur=moniteur, cree_par=cree_par)
     return moniteur
 
 
@@ -50,6 +52,7 @@ def rendre_moniteur_indisponible(moniteur):
 def suspendre_moniteur(moniteur):
     moniteur.statut = StatutMoniteur.SUSPENDU
     moniteur.save(update_fields=["statut", "updated_at"])
+    signals.emit_on_commit(signals.moniteur_suspendu, suspendre_moniteur, moniteur=moniteur)
     return moniteur
 
 
@@ -57,6 +60,7 @@ def suspendre_moniteur(moniteur):
 def reactiver_moniteur(moniteur):
     moniteur.statut = StatutMoniteur.ACTIF
     moniteur.save(update_fields=["statut", "updated_at"])
+    signals.emit_on_commit(signals.moniteur_reactive, reactiver_moniteur, moniteur=moniteur)
     return moniteur
 
 

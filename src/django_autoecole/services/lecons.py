@@ -7,26 +7,29 @@ from django_autoecole.constants import (
 from django_autoecole.exceptions import (
     InstructorNotAuthorizedError, InstructorUnavailableError,
     VehicleUnavailableError, VehicleCategoryMismatchError,
-    VehicleDocumentsExpiredError, LessonTimeConflictError,
+    LessonTimeConflictError,
     InvalidMileageError, MissingCancellationReasonError,
     InvalidStatusTransitionError, AutoEcoleDomainError,
     InvalidLessonDurationError,
 )
 from django_autoecole.selectors import verifier_disponibilites
+from django_autoecole.constants import get_config
+from django_autoecole import signals
+from django_autoecole.exceptions import VehicleDocumentsExpiredError
 
 
 @transaction.atomic
 def planifier_lecon(*, dossier_id, moniteur_id, vehicule_id=None,
                      type_lecon, date_debut, date_fin,
                      lieu_depart="", lieu_arrivee="", cree_par=None):
-    dossier = DossierAutoEcole.objects.select_related(
+    dossier = DossierAutoEcole.objects.select_for_update().select_related(
         "etablissement", "categorie_permis"
     ).get(id=dossier_id)
 
     if dossier.statut not in (StatutDossier.OUVERT, StatutDossier.EN_FORMATION, StatutDossier.PRET_EXAMEN):
         raise AutoEcoleDomainError("Le dossier n'est pas en état de recevoir une leçon")
 
-    moniteur = Moniteur.objects.select_related("etablissement").get(id=moniteur_id)
+    moniteur = Moniteur.objects.select_for_update().select_related("etablissement").get(id=moniteur_id)
     if moniteur.statut != StatutMoniteur.ACTIF:
         raise InstructorUnavailableError("Le moniteur n'est pas actif")
     if moniteur.etablissement_id != dossier.etablissement_id:
@@ -50,7 +53,7 @@ def planifier_lecon(*, dossier_id, moniteur_id, vehicule_id=None,
 
     vehicule = None
     if vehicule_id:
-        vehicule = Vehicule.objects.select_related("categorie_permis").get(id=vehicule_id)
+        vehicule = Vehicule.objects.select_for_update().select_related("categorie_permis").get(id=vehicule_id)
         if vehicule.etablissement_id != dossier.etablissement_id:
             raise AutoEcoleDomainError("Le véhicule n'appartient pas au même établissement")
         if vehicule.statut not in (StatutVehicule.DISPONIBLE, StatutVehicule.RESERVE):
@@ -60,6 +63,8 @@ def planifier_lecon(*, dossier_id, moniteur_id, vehicule_id=None,
                 f"Le véhicule est pour {vehicule.categorie_permis.code}, "
                 f"le dossier est pour {dossier.categorie_permis.code}"
             )
+        if get_config()["CHECK_VEHICLE_DOCUMENT_EXPIRY"] and not vehicule.documents_en_ordre:
+            raise VehicleDocumentsExpiredError("Les documents du véhicule sont expirés")
 
     _verifier_conflits(moniteur, vehicule, date_debut, date_fin)
 
@@ -76,12 +81,14 @@ def planifier_lecon(*, dossier_id, moniteur_id, vehicule_id=None,
         lieu_arrivee=lieu_arrivee,
         statut=StatutLecon.PLANIFIEE,
     )
+    signals.emit_on_commit(signals.lecon_planifiee, planifier_lecon, lecon=lecon, cree_par=cree_par)
     return lecon
 
 
 @transaction.atomic
 def confirmer_lecon(lecon):
     lecon.changer_statut(StatutLecon.CONFIRMEE)
+    signals.emit_on_commit(signals.lecon_confirmee, confirmer_lecon, lecon=lecon)
     return lecon
 
 
@@ -91,6 +98,7 @@ def demarrer_lecon(lecon, kilometrage_depart=None):
     if kilometrage_depart is not None:
         lecon.kilometrage_depart = kilometrage_depart
         lecon.save(update_fields=["kilometrage_depart", "updated_at"])
+    signals.emit_on_commit(signals.lecon_demarre, demarrer_lecon, lecon=lecon)
     return lecon
 
 
@@ -113,6 +121,7 @@ def terminer_lecon(lecon, kilometrage_fin=None, observation=""):
     lecon.save(update_fields=["statut", "kilometrage_fin", "observation", "realisee_le", "updated_at"])
 
     _recalculer_heures_dossier(lecon.dossier)
+    signals.emit_on_commit(signals.lecon_realisee, terminer_lecon, lecon=lecon)
     return lecon
 
 
@@ -125,6 +134,7 @@ def annuler_lecon(lecon, motif="", observation=""):
     if observation:
         lecon.observation = observation
     lecon.save(update_fields=["motif_annulation", "observation", "updated_at"])
+    signals.emit_on_commit(signals.lecon_annulee, annuler_lecon, lecon=lecon)
     return lecon
 
 
@@ -145,6 +155,12 @@ def reporter_lecon(lecon, nouvelle_date_debut, nouvelle_date_fin):
         statut=StatutLecon.PLANIFIEE,
         observation=f"Report de la leçon #{lecon.id}",
     )
+    signals.emit_on_commit(
+        signals.lecon_reportee,
+        reporter_lecon,
+        lecon=lecon,
+        nouvelle_lecon=nouvelle,
+    )
     return nouvelle
 
 
@@ -154,6 +170,7 @@ def marquer_absence_candidat(lecon, observation=""):
     if observation:
         lecon.observation = observation
     lecon.save(update_fields=["observation", "updated_at"])
+    signals.emit_on_commit(signals.candidat_absent, marquer_absence_candidat, lecon=lecon)
     return lecon
 
 
@@ -163,6 +180,7 @@ def marquer_absence_moniteur(lecon, observation=""):
     if observation:
         lecon.observation = observation
     lecon.save(update_fields=["observation", "updated_at"])
+    signals.emit_on_commit(signals.moniteur_absent, marquer_absence_moniteur, lecon=lecon)
     return lecon
 
 

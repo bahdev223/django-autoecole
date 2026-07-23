@@ -1,14 +1,12 @@
 import pytest
-from datetime import date, timedelta
+from datetime import timedelta
 from django.utils import timezone
-from django_autoecole.constants import StatutDossier, StatutLecon, StatutMoniteur, StatutVehicule
+from django_autoecole.constants import StatutMoniteur, StatutVehicule
 from django_autoecole.exceptions import (
     AutoEcoleDomainError,
     InvalidStatusTransitionError,
     VehicleUnavailableError,
     InstructorUnavailableError,
-    InstructorNotAuthorizedError,
-    InsufficientTrainingHoursError,
     DossierNotExamReadyError,
 )
 from factories import (
@@ -18,7 +16,6 @@ from factories import (
     LeconConduiteFactory,
     ExamenAutoEcoleFactory,
     CategoriePermisFactory,
-    UserFactory,
     InscriptionFactory,
     EtablissementFactory,
 )
