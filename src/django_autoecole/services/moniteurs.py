@@ -1,0 +1,84 @@
+from django.db import transaction
+from django_autoecole.models import Moniteur
+from django_autoecole.constants import StatutMoniteur
+from django_autoecole.exceptions import (
+    CrossEstablishmentOperationError, AutoEcoleDomainError,
+)
+
+
+@transaction.atomic
+def creer_moniteur(*, etablissement, matricule, nom, prenom, telephone="",
+                    email="", numero_agrement="", date_embauche=None, cree_par=None):
+    moniteur = Moniteur.objects.create(
+        etablissement=etablissement,
+        matricule=matricule,
+        nom=nom,
+        prenom=prenom,
+        telephone=telephone,
+        email=email,
+        numero_agrement=numero_agrement,
+        date_embauche=date_embauche,
+        statut=StatutMoniteur.ACTIF,
+    )
+    return moniteur
+
+
+@transaction.atomic
+def modifier_moniteur(moniteur, **data):
+    for field in ("nom", "prenom", "telephone", "email", "numero_agrement", "date_embauche"):
+        if field in data:
+            setattr(moniteur, field, data[field])
+    moniteur.save(update_fields=list(data.keys()) + ["updated_at"])
+    return moniteur
+
+
+@transaction.atomic
+def activer_moniteur(moniteur):
+    moniteur.statut = StatutMoniteur.ACTIF
+    moniteur.save(update_fields=["statut", "updated_at"])
+    return moniteur
+
+
+@transaction.atomic
+def rendre_moniteur_indisponible(moniteur):
+    moniteur.statut = StatutMoniteur.INDISPONIBLE
+    moniteur.save(update_fields=["statut", "updated_at"])
+    return moniteur
+
+
+@transaction.atomic
+def suspendre_moniteur(moniteur):
+    moniteur.statut = StatutMoniteur.SUSPENDU
+    moniteur.save(update_fields=["statut", "updated_at"])
+    return moniteur
+
+
+@transaction.atomic
+def reactiver_moniteur(moniteur):
+    moniteur.statut = StatutMoniteur.ACTIF
+    moniteur.save(update_fields=["statut", "updated_at"])
+    return moniteur
+
+
+@transaction.atomic
+def archiver_moniteur(moniteur):
+    from django_autoecole.constants import StatutLecon
+    if moniteur.lecons.filter(statut__in=[StatutLecon.EN_COURS, StatutLecon.CONFIRMEE]).exists():
+        raise AutoEcoleDomainError("Impossible d'archiver un moniteur avec des leçons en cours")
+    moniteur.statut = StatutMoniteur.ARCHIVE
+    moniteur.save(update_fields=["statut", "updated_at"])
+    return moniteur
+
+
+@transaction.atomic
+def ajouter_habilitation_permis(moniteur, categorie_permis):
+    if categorie_permis.etablissement_id != moniteur.etablissement_id:
+        raise CrossEstablishmentOperationError("La catégorie n'appartient pas au même établissement")
+    moniteur.categories_permis.add(categorie_permis)
+    return moniteur
+
+
+@transaction.atomic
+def retirer_habilitation_permis(moniteur, categorie_permis):
+    moniteur.categories_permis.remove(categorie_permis)
+    return moniteur

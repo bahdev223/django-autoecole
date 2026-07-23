@@ -1,0 +1,95 @@
+from django.db import transaction
+from django_autoecole.models import Vehicule
+from django_autoecole.constants import StatutVehicule
+from django_autoecole.exceptions import AutoEcoleDomainError, InvalidMileageError
+
+
+@transaction.atomic
+def creer_vehicule(*, etablissement, categorie_permis_id, immatriculation, marque,
+                    modele, annee=None, couleur="", type_boite="MANUELLE",
+                    type_carburant="", kilometrage=0, cree_par=None):
+    from django_autoecole.models import CategoriePermis
+    cat = CategoriePermis.objects.get(id=categorie_permis_id)
+    vehicule = Vehicule.objects.create(
+        etablissement=etablissement,
+        categorie_permis=cat,
+        immatriculation=immatriculation,
+        marque=marque,
+        modele=modele,
+        annee=annee,
+        couleur=couleur,
+        type_boite=type_boite,
+        type_carburant=type_carburant,
+        kilometrage_actuel=kilometrage,
+        statut=StatutVehicule.DISPONIBLE,
+    )
+    return vehicule
+
+
+@transaction.atomic
+def modifier_vehicule(vehicule, **data):
+    for field in ("marque", "modele", "annee", "couleur", "type_boite", "type_carburant", "observation"):
+        if field in data:
+            setattr(vehicule, field, data[field])
+    vehicule.save(update_fields=list(data.keys()) + ["updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def reserver_vehicule(vehicule):
+    vehicule.statut = StatutVehicule.RESERVE
+    vehicule.save(update_fields=["statut", "updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def liberer_vehicule(vehicule):
+    vehicule.statut = StatutVehicule.DISPONIBLE
+    vehicule.save(update_fields=["statut", "updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def mettre_vehicule_en_entretien(vehicule):
+    vehicule.statut = StatutVehicule.ENTRETIEN
+    vehicule.save(update_fields=["statut", "updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def declarer_vehicule_en_panne(vehicule):
+    vehicule.statut = StatutVehicule.PANNE
+    vehicule.save(update_fields=["statut", "updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def remettre_vehicule_disponible(vehicule):
+    vehicule.statut = StatutVehicule.DISPONIBLE
+    vehicule.save(update_fields=["statut", "updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def mettre_vehicule_hors_service(vehicule):
+    vehicule.statut = StatutVehicule.HORS_SERVICE
+    vehicule.save(update_fields=["statut", "updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def archiver_vehicule(vehicule):
+    if vehicule.lecons.filter(statut__in=["EN_COURS", "CONFIRMEE"]).exists():
+        raise AutoEcoleDomainError("Impossible d'archiver un véhicule avec des leçons en cours")
+    vehicule.statut = StatutVehicule.ARCHIVE
+    vehicule.save(update_fields=["statut", "updated_at"])
+    return vehicule
+
+
+@transaction.atomic
+def mettre_a_jour_kilometrage(vehicule, nouveau_kilometrage):
+    if nouveau_kilometrage < vehicule.kilometrage_actuel:
+        raise InvalidMileageError("Le kilométrage ne peut pas diminuer")
+    vehicule.kilometrage_actuel = nouveau_kilometrage
+    vehicule.save(update_fields=["kilometrage_actuel", "updated_at"])
+    return vehicule
